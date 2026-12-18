@@ -22,7 +22,7 @@ module "tags" {
   owner           = "platform@example.com"
   deployed_branch = var.deployed_branch
   deployed_repo   = var.deployed_repo
-  additional_tags = { Application = "terraform-azurerm-linux-function-app" }
+  additional_tags = { Application = "terraform-azurerm-windows-function-app" }
 }
 
 module "rg" {
@@ -90,7 +90,7 @@ module "windows_function_app" {
         http2_enabled                     = true
         minimum_tls_version               = "1.3"
 
-        application_stack = { powershell_core_version = "7.4" }
+        application_stack = { powershell_core_version = "7.6" }
 
         cors = {
           allowed_origins = ["https://portal.azure.com"]
@@ -111,7 +111,7 @@ module "windows_function_app" {
 
       site_config = {
         always_on         = true
-        application_stack = { node_version = "~20" }
+        application_stack = { node_version = "~24" }
       }
 
       tags = { Component = "worker" }

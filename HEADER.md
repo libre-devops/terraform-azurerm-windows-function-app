@@ -38,7 +38,7 @@ module "windows_function_app" {
 
   function_apps = {
     "func-app-ldo-uks-dev-001" = {
-      site_config = { application_stack = { powershell_core_version = "7.4" } }
+      site_config = { application_stack = { powershell_core_version = "7.6" } }
     }
   }
 }
@@ -47,44 +47,91 @@ module "windows_function_app" {
 That single entry gets a dedicated Y1 consumption plan, a keyless storage account (shared keys
 disabled, TLS 1.2 floor, infrastructure encryption), a user-assigned identity granted the
 documented role set BEFORE the app exists, identity-based host storage
-(`storage_uses_managed_identity` plus the `AzureWebJobsStorage__clientId` hint), and secure
-defaults the provider does not give you: `https_only`, FTP and WebDeploy basic auth OFF, and
-the legacy builtin logging off. Every default has an explicit override.
+(`storage_uses_managed_identity` plus the `AzureWebJobsStorage__credential` and
+`AzureWebJobsStorage__clientId` settings), and secure defaults the provider does not give you:
+`https_only`, FTP and WebDeploy basic auth OFF, and the legacy builtin logging off. Every default
+has an explicit override.
 
 - **Plans as a map.** Multiple apps share a plan via `service_plan_key`, `service_plan_id`
   brings your own, `app_service_environment_id` places a plan on an ASE, and an app that
   references no plan gets its own Y1 automatically.
 - **Storage in three shapes.** Created (default), bring-your-own by id (grants intact, name
-  parsed from the id), or `storage_key_vault_secret_id` where Key Vault holds the connection
-  string and the caller owns everything. Keys-on is a first-class opt-out
-  (`storage_shared_access_key_enabled = true`).
-- **The content share trap, guarded.** Elastic Premium plans want an Azure Files content share
-  and Files has no AAD data plane for it, so keyless apps on EP plans must set
-  `content_share_force_disabled = true` (and deploy run-from-package) or flip keys on; a check
-  enforces this for module-managed plans. Dedicated plans have no content share need.
+  parsed from the id; keys-on needs `storage_account_access_key`), or
+  `storage_key_vault_secret_id` where Key Vault holds the connection string and the caller owns
+  everything. Keys-on is a first-class opt-out (`storage_shared_access_key_enabled = true`). The
+  created account is `st` plus the flattened app key; a key too long for the 24-character limit
+  is trimmed in the middle so its trailing instance number survives (`-001` and `-002` apps get
+  different accounts), and two apps landing on one name fail the plan.
+- **The content share, explained.** Consumption (Y1) and Elastic Premium plans keep app content
+  on an Azure Files share, and Azure Files has no identity-based access, so it needs storage
+  keys. The provider never sends the content share settings for a keyless app, so a keyless app
+  on those plans runs without the share: Microsoft documents an external package URL deploy for
+  that shape (`WEBSITE_RUN_FROM_PACKAGE` set to a blob URL the app's identity can read), and
+  scale-out can be more limited. `content_share_force_disabled` only changes anything for
+  keys-on apps. Dedicated plans have no content share.
 - **Identity in every shape.** The default attaches both kinds with a module-created UAI
   (system-assigned plus deploy-during-create is a bootstrap deadlock); bring your own of any
   type; or none at all (keys-on apps).
 - **A deploy story that works on every Windows plan.** Unlike Linux Consumption (which has no
-  Kudu/SCM site and cannot be reached by config-zip), Windows apps on ALL plans, Consumption
-  included, have a Kudu/SCM site, so `az functionapp deployment source config-zip` and the
-  Terraform-native `zip_deploy_file` both work everywhere. The honest default is the AAD push
-  after apply (config-zip), which this repo's staged CI proves end to end on the complete
+  Kudu/SCM site, and where config-zip needs a key-based `AzureWebJobsStorage` connection string),
+  Windows apps on ALL plans, Consumption included, have a Kudu/SCM site, so
+  `az functionapp deployment source config-zip` and the Terraform-native `zip_deploy_file` both
+  reach them. The honest default is the Entra ID push after apply (config-zip), which this
+  repo's staged CI proves end to end on the complete
   example's B1 PowerShell app: apply, push the package with a fresh login, curl the endpoint as
   the real gate, destroy. `zip_deploy_file` also works (verified on the linux sibling; the same
   Kudu path), but it relies on the basic-auth publishing profile this module disables by default,
   so opting in also requires `webdeploy_publish_basic_authentication_enabled = true` plus
   `WEBSITE_RUN_FROM_PACKAGE` or `SCM_DO_BUILD_DURING_DEPLOYMENT` (a validation enforces the
   pairing). The minimal (Y1) example is left as apply-and-destroy in CI for parity with the
-  linux repo, but it is config-zip-deployable too.
-- **Application Insights, AAD-ingestion ready.** Pass the connection string and the AI id and
-  the module wires the app setting, the AAD ingestion auth string, and the Monitoring Metrics
-  Publisher grant (gated on a plan-known flag).
+  linux repo. It is keyless, so it runs without the content share (see above), and Microsoft
+  documents an external package URL deploy for that shape rather than config-zip.
+- **Application Insights, Entra ID ingestion ready.** Pass the connection string and the module
+  puts it in `site_config` (as an app setting the provider read it back into `site_config` and
+  it differed on every plan). Add `app_insights_id` and `grant_app_insights_metrics_publisher`
+  and the module grants Monitoring Metrics Publisher to its identity and sets the Entra ID
+  ingestion auth string; set `app_insights_metrics_publisher_granted` instead when that role is
+  granted elsewhere. Without the role the auth string is left out, because Application Insights
+  refuses Entra ID ingestion without it (403).
 - **The full provider surface.** site_config including application_stack (dotnet, node, java,
   and PowerShell, plus custom and dotnet-isolated; Windows function apps have no container
   runtime), auth_settings and auth_settings_v2 in full, backup, connection strings, sticky
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
+
+## Upgrading from 5.x
+
+These changes follow 5.0.0. Check them against your calls before you upgrade.
+
+- **Storage account names for long app keys.** The derived name used to be the first 24
+  characters of `st` plus the flattened key, which dropped the instance number, so
+  `func-orders-api-ldo-uks-prd-001` and `-002` both became `stfuncordersapildouksprd`. Names
+  that fit are unchanged. A key whose derived name ran past 24 characters now keeps its
+  trailing digits (`stfuncordersapildouks001`), which renames and therefore REPLACES that
+  storage account (and its role assignments). To keep the existing account, pin the old name
+  with `storage_account_name`.
+- **Entra ID ingestion needs the grant.** `APPLICATIONINSIGHTS_AUTHENTICATION_STRING` is now set
+  only with `grant_app_insights_metrics_publisher = true` (which now also requires
+  `app_insights_id`) or `app_insights_metrics_publisher_granted = true`. Apps that had the auth
+  string without the role were having their telemetry refused; they now send with the
+  connection string alone.
+- **The connection string moves to `site_config`.** `APPLICATIONINSIGHTS_CONNECTION_STRING` is
+  no longer an app setting, which ends the change shown on every plan. A setting of that name in
+  `app_settings` is moved to `site_config` too.
+- **`AzureWebJobsStorage__credential = managedidentity`** is added next to
+  `AzureWebJobsStorage__clientId` for the module identity, as Microsoft documents. An app
+  settings change restarts the app.
+- **App settings of your own win in any case.** A setting whose name matches one the module
+  sets, in any case, now replaces the module's (it used to need the exact case).
+- **New plan-time errors** for calls that used to fail at apply or build a broken app: keyless
+  storage with no identity, bring-your-own storage with keys on and no
+  `storage_account_access_key`, `grant_app_insights_metrics_publisher` without
+  `app_insights_id`, an unknown `service_plan_key`, a bad `client_certificate_mode` or
+  `resource_group_id`, and two apps on one storage account name.
+- **The Elastic Premium content share check is gone.** It asked keyless EP apps for
+  `content_share_force_disabled = true`, which the provider ignores for keyless apps.
+- **Examples** move to PowerShell 7.6 and Node.js 24 (PowerShell 7.4 is out of support on
+  Azure Functions).
 
 ## Upgrading from 4.x
 
@@ -107,8 +154,8 @@ do.
 - [`examples/minimal`](./examples/minimal) - the one-entry PowerShell call above, applied and
   verified in CI.
 - [`examples/complete`](./examples/complete) - a shared B1 plan hosting a keyless PowerShell API
-  (App Insights with AAD ingestion, always_on, health checks, CORS, TLS 1.3) next to a keys-on
-  node worker with a system-assigned identity.
+  (App Insights with Entra ID ingestion, always_on, health checks, CORS, TLS 1.3) next to a
+  keys-on Node.js 24 worker with a system-assigned identity.
 
 Slots are a deliberate non-goal for now (`azurerm_windows_function_app_slot` is its own resource
 and can compose with this module's outputs).

@@ -40,7 +40,7 @@ run "fast_to_get_going" {
   variables {
     function_apps = {
       "func-app-ldo-uks-tst-01" = {
-        site_config = { application_stack = { powershell_core_version = "7.4" } }
+        site_config = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -73,6 +73,16 @@ run "fast_to_get_going" {
   assert {
     condition     = azurerm_windows_function_app.this["func-app-ldo-uks-tst-01"].app_settings["AzureWebJobsStorage__clientId"] == "00000000-0000-0000-0000-00000000bbbb"
     error_message = "The UAI client id hint should be wired so the host picks the module identity."
+  }
+
+  assert {
+    condition     = azurerm_windows_function_app.this["func-app-ldo-uks-tst-01"].app_settings["AzureWebJobsStorage__credential"] == "managedidentity"
+    error_message = "AzureWebJobsStorage__credential = managedidentity should be wired alongside the client id, as Microsoft documents for a user-assigned identity."
+  }
+
+  assert {
+    condition     = azurerm_storage_account.this["func-app-ldo-uks-tst-01"].name == "stfuncappldoukstst01"
+    error_message = "A derived storage account name that fits 24 characters should be used as it is."
   }
 
   assert {
@@ -118,16 +128,16 @@ run "plan_shapes" {
       "func-a-ldo-uks-tst-01" = {
         service_plan_key             = "asp-shared-ldo-uks-tst-01"
         content_share_force_disabled = true
-        site_config                  = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                  = { application_stack = { powershell_core_version = "7.6" } }
       }
       "func-b-ldo-uks-tst-01" = {
         service_plan_key             = "asp-shared-ldo-uks-tst-01"
         content_share_force_disabled = true
-        site_config                  = { application_stack = { node_version = "~20" } }
+        site_config                  = { application_stack = { node_version = "~24" } }
       }
       "func-c-ldo-uks-tst-01" = {
         service_plan_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-x/providers/Microsoft.Web/serverFarms/asp-byo"
-        site_config     = { application_stack = { powershell_core_version = "7.4" } }
+        site_config     = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -158,7 +168,7 @@ run "byo_storage_by_id" {
       "func-byo-ldo-uks-tst-01" = {
         create_storage_account = false
         storage_account_id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-shared/providers/Microsoft.Storage/storageAccounts/stshared"
-        site_config            = { application_stack = { powershell_core_version = "7.4" } }
+        site_config            = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -191,7 +201,7 @@ run "key_vault_secret_shape" {
         wire_host_storage_settings    = false
         create_user_assigned_identity = false
         identity                      = { type = "SystemAssigned" }
-        site_config                   = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                   = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -222,7 +232,7 @@ run "keys_on_opt_out" {
         storage_shared_access_key_enabled = true
         create_user_assigned_identity     = false
         identity                          = { type = "SystemAssigned" }
-        site_config                       = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                       = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -247,7 +257,7 @@ run "no_identity_at_all" {
       "func-noid-ldo-uks-tst-01" = {
         storage_shared_access_key_enabled = true
         create_user_assigned_identity     = false
-        site_config                       = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                       = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -263,7 +273,9 @@ run "no_identity_at_all" {
   }
 }
 
-# App Insights wiring: the connection string setting plus the AAD ingestion auth string and grant.
+# App Insights wiring: the connection string in site_config (never an app setting, which the
+# provider reads back into site_config and so differs on every plan), the Entra ID ingestion auth
+# string and the grant.
 run "app_insights_wiring" {
   command = apply
 
@@ -273,25 +285,184 @@ run "app_insights_wiring" {
         app_insights_connection_string       = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/"
         app_insights_id                      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Insights/components/appi-mock"
         grant_app_insights_metrics_publisher = true
-        site_config                          = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                          = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
 
   assert {
-    condition     = azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings["APPLICATIONINSIGHTS_CONNECTION_STRING"] != ""
-    error_message = "The AI connection string setting should be wired."
+    condition = (
+      azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].site_config[0].application_insights_connection_string == "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/" &&
+      !contains(keys(azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings), "APPLICATIONINSIGHTS_CONNECTION_STRING")
+    )
+    error_message = "The connection string should be in site_config, not an app setting."
   }
 
   assert {
     condition     = azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings["APPLICATIONINSIGHTS_AUTHENTICATION_STRING"] == "ClientId=00000000-0000-0000-0000-00000000bbbb;Authorization=AAD"
-    error_message = "The AAD ingestion auth string should be wired for the module identity."
+    error_message = "The Entra ID ingestion auth string should be wired when the module grants Monitoring Metrics Publisher."
   }
 
   assert {
     condition     = azurerm_role_assignment.app_insights["func-ai-ldo-uks-tst-01"].role_definition_name == "Monitoring Metrics Publisher"
     error_message = "The Monitoring Metrics Publisher grant should be created."
   }
+}
+
+# Without the Monitoring Metrics Publisher grant, Entra ID ingestion is refused with 403, so the
+# auth string must not be set: the connection string alone keeps telemetry flowing.
+run "app_insights_auth_string_needs_the_grant" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-ai-ldo-uks-tst-01" = {
+        app_insights_connection_string = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        site_config                    = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings), "APPLICATIONINSIGHTS_AUTHENTICATION_STRING")
+    error_message = "The auth string should not be set when the role is not granted."
+  }
+
+  assert {
+    condition     = azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].site_config[0].application_insights_connection_string == "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+    error_message = "The connection string should still be wired."
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.app_insights) == 0
+    error_message = "No grant should be made without the flag."
+  }
+}
+
+# A grant made outside the module: the caller says so, the module sets the auth string and grants
+# nothing itself.
+run "app_insights_auth_string_with_an_outside_grant" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-ai-ldo-uks-tst-01" = {
+        app_insights_connection_string         = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        app_insights_metrics_publisher_granted = true
+        site_config                            = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings["APPLICATIONINSIGHTS_AUTHENTICATION_STRING"] == "ClientId=00000000-0000-0000-0000-00000000bbbb;Authorization=AAD"
+    error_message = "The auth string should be set when the caller says the role is granted."
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.app_insights) == 0
+    error_message = "The module should not grant the role itself."
+  }
+}
+
+# A connection string passed as an app setting, in any case, moves to site_config: left in
+# app_settings the provider would read it back into site_config and differ on every plan.
+run "app_insights_app_setting_moves_to_site_config" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-ai-ldo-uks-tst-01" = {
+        app_insights_connection_string = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        app_settings                   = { applicationinsights_connection_string = "InstrumentationKey=11111111-1111-1111-1111-111111111111" }
+        site_config                    = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].site_config[0].application_insights_connection_string == "InstrumentationKey=11111111-1111-1111-1111-111111111111" &&
+      length([for s in keys(azurerm_windows_function_app.this["func-ai-ldo-uks-tst-01"].app_settings) : s if lower(s) == "applicationinsights_connection_string"]) == 0
+    )
+    error_message = "A caller's connection string app setting should win and land in site_config, not app_settings."
+  }
+}
+
+run "rejects_metrics_publisher_grant_without_app_insights_id" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        app_insights_connection_string       = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        grant_app_insights_metrics_publisher = true
+        site_config                          = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+# A caller's setting replaces the module's of the same name in any case, leaving the others.
+run "caller_setting_wins_in_any_case" {
+  command = apply
+
+  variables {
+    function_apps = {
+      "func-own-ldo-uks-tst-01" = {
+        app_settings = { azurewebjobsstorage__clientid = "00000000-0000-0000-0000-00000000cccc" }
+        site_config  = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      jsonencode(sort([for s in keys(azurerm_windows_function_app.this["func-own-ldo-uks-tst-01"].app_settings) : s if startswith(lower(s), "azurewebjobsstorage")])) ==
+      jsonencode(sort(["AzureWebJobsStorage__credential", "azurewebjobsstorage__clientid"])) &&
+      azurerm_windows_function_app.this["func-own-ldo-uks-tst-01"].app_settings["azurewebjobsstorage__clientid"] == "00000000-0000-0000-0000-00000000cccc"
+    )
+    error_message = "A caller's setting should replace the module's of the same name in any case."
+  }
+}
+
+# Over-long keys are trimmed in the middle so the trailing instance number survives: -001 and
+# -002 apps must not derive one storage account name.
+run "storage_names_keep_the_instance_number" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-orders-api-ldo-uks-prd-001" = { site_config = { application_stack = { powershell_core_version = "7.6" } } }
+      "func-orders-api-ldo-uks-prd-002" = { site_config = { application_stack = { powershell_core_version = "7.6" } } }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_account.this["func-orders-api-ldo-uks-prd-001"].name == "stfuncordersapildouks001" &&
+      azurerm_storage_account.this["func-orders-api-ldo-uks-prd-002"].name == "stfuncordersapildouks002"
+    )
+    error_message = "Trimmed names should keep the trailing instance number and stay within 24 characters."
+  }
+}
+
+run "rejects_duplicate_storage_names" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-orders-api-ldo-uks-prd-001" = { site_config = { application_stack = { powershell_core_version = "7.6" } } }
+      "func-other-ldo-uks-tst-01" = {
+        storage_account_name = "stfuncordersapildouks001"
+        site_config          = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [azurerm_storage_account.this]
 }
 
 # The zip_deploy_file pairing validation: basic auth plus a run-from-package marker.
@@ -304,7 +475,7 @@ run "zip_deploy_pairing_accepted" {
         zip_deploy_file                                = "app.zip"
         webdeploy_publish_basic_authentication_enabled = true
         app_settings                                   = { WEBSITE_RUN_FROM_PACKAGE = "1" }
-        site_config                                    = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                                    = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -322,7 +493,7 @@ run "rejects_zip_deploy_without_pairing" {
     function_apps = {
       "func-badzip-ldo-uks-tst-01" = {
         zip_deploy_file = "app.zip"
-        site_config     = { application_stack = { powershell_core_version = "7.4" } }
+        site_config     = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -339,7 +510,7 @@ run "rejects_two_plan_references" {
       "func-bad-ldo-uks-tst-01" = {
         service_plan_key = "asp-x-ldo-uks-tst-01"
         service_plan_id  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-x/providers/Microsoft.Web/serverFarms/asp-y"
-        site_config      = { application_stack = { powershell_core_version = "7.4" } }
+        site_config      = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -356,7 +527,7 @@ run "rejects_two_storage_shapes" {
         storage_account_id          = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-x/providers/Microsoft.Storage/storageAccounts/stx"
         storage_key_vault_secret_id = "https://kv-mock.vault.azure.net/secrets/x/0000"
         create_storage_account      = false
-        site_config                 = { application_stack = { powershell_core_version = "7.4" } }
+        site_config                 = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -371,7 +542,7 @@ run "rejects_identity_with_create_uai" {
     function_apps = {
       "func-bad-ldo-uks-tst-01" = {
         identity    = { type = "SystemAssigned" }
-        site_config = { application_stack = { powershell_core_version = "7.4" } }
+        site_config = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
@@ -379,7 +550,9 @@ run "rejects_identity_with_create_uai" {
   expect_failures = [var.function_apps]
 }
 
-run "rejects_keyless_ep_with_content_share" {
+# The provider never sends content share settings for a keyless app, so a keyless app on an
+# Elastic Premium plan needs no content_share_force_disabled flag.
+run "keyless_elastic_premium_needs_no_flag" {
   command = plan
 
   variables {
@@ -387,12 +560,109 @@ run "rejects_keyless_ep_with_content_share" {
     function_apps = {
       "func-ep-ldo-uks-tst-01" = {
         service_plan_key = "asp-ep-ldo-uks-tst-01"
-        site_config      = { application_stack = { powershell_core_version = "7.4" } }
+        site_config      = { application_stack = { powershell_core_version = "7.6" } }
       }
     }
   }
 
-  expect_failures = [check.keyless_elastic_premium_needs_no_content_share]
+  assert {
+    condition     = azurerm_windows_function_app.this["func-ep-ldo-uks-tst-01"].storage_uses_managed_identity == true && azurerm_windows_function_app.this["func-ep-ldo-uks-tst-01"].content_share_force_disabled == null
+    error_message = "A keyless Elastic Premium app should plan without content_share_force_disabled."
+  }
+}
+
+run "rejects_byo_storage_keys_on_without_key" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        create_storage_account            = false
+        storage_account_id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-shared/providers/Microsoft.Storage/storageAccounts/stshared"
+        storage_shared_access_key_enabled = true
+        site_config                       = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+run "rejects_keyless_without_identity" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        create_user_assigned_identity = false
+        site_config                   = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+# A brought identity authenticating keyless storage: the module grants nothing, so it warns.
+run "flags_byo_identity" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-own-ldo-uks-tst-01" = {
+        create_user_assigned_identity = false
+        identity = {
+          type         = "UserAssigned"
+          identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-own"]
+        }
+        site_config = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [check.byo_identity_needs_caller_grants]
+}
+
+run "rejects_unknown_service_plan_key" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        service_plan_key = "asp-missing-ldo-uks-tst-01"
+        site_config      = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+run "rejects_bad_client_certificate_mode" {
+  command = plan
+
+  variables {
+    function_apps = {
+      "func-bad-ldo-uks-tst-01" = {
+        client_certificate_enabled = true
+        client_certificate_mode    = "Mandatory"
+        site_config                = { application_stack = { powershell_core_version = "7.6" } }
+      }
+    }
+  }
+
+  expect_failures = [var.function_apps]
+}
+
+run "rejects_bad_resource_group_id" {
+  command = plan
+
+  variables {
+    resource_group_id = "rg-ldo-uks-tst-001"
+    function_apps     = {}
+  }
+
+  expect_failures = [var.resource_group_id]
 }
 
 run "rejects_cors_wildcard_with_credentials" {
@@ -402,7 +672,7 @@ run "rejects_cors_wildcard_with_credentials" {
     function_apps = {
       "func-bad-ldo-uks-tst-01" = {
         site_config = {
-          application_stack = { powershell_core_version = "7.4" }
+          application_stack = { powershell_core_version = "7.6" }
           cors = {
             allowed_origins     = ["*"]
             support_credentials = true
@@ -424,7 +694,7 @@ run "rejects_retired_remote_debugging_version" {
     function_apps = {
       "func-bad-ldo-uks-tst-01" = {
         site_config = {
-          application_stack        = { powershell_core_version = "7.4" }
+          application_stack        = { powershell_core_version = "7.6" }
           remote_debugging_enabled = true
           remote_debugging_version = "VS2019"
         }
@@ -442,7 +712,7 @@ run "remote_debugging_vs2022_reaches_app" {
     function_apps = {
       "func-dbg-ldo-uks-tst-01" = {
         site_config = {
-          application_stack        = { powershell_core_version = "7.4" }
+          application_stack        = { powershell_core_version = "7.6" }
           remote_debugging_enabled = true
           remote_debugging_version = "VS2022"
         }

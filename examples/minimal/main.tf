@@ -34,7 +34,7 @@ module "windows_function_app" {
 
   function_apps = {
     (local.func_name) = {
-      site_config = { application_stack = { powershell_core_version = "7.4" } }
+      site_config = { application_stack = { powershell_core_version = "7.6" } }
     }
   }
 }

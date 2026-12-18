@@ -14,7 +14,7 @@ output "function_app_ids_zipmap" {
 }
 
 output "function_apps" {
-  description = "Map of app name to the full linux function app object. Sensitive as a whole because the object carries storage_account_access_key and the site credentials; the ids, hostnames, and identity maps alongside stay plain for composition."
+  description = "Map of app name to the full windows function app object. Sensitive as a whole because the object carries storage_account_access_key and the site credentials; the ids, hostnames, and identity maps alongside stay plain for composition."
   value       = azurerm_windows_function_app.this
   sensitive   = true
 }
