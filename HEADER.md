@@ -14,9 +14,8 @@
 
 # Terraform Azure Windows Function App
 
-Terraform module for Azure Windows function apps on normal App Service plans (Consumption Y1,
-Elastic Premium, dedicated B/S/P, and App Service Environments), in the Libre DevOps style:
-fast to get going, secure by default, flexible when it matters.
+Azure Windows function apps on App Service plans (Consumption Y1, Elastic Premium, dedicated
+B/S/P, App Service Environments) with keyless storage, managed identities, and secure defaults.
 
 [![CI](https://github.com/libre-devops/terraform-azurerm-windows-function-app/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azurerm-windows-function-app/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azurerm-windows-function-app?sort=semver&label=release)](https://github.com/libre-devops/terraform-azurerm-windows-function-app/releases/latest)
@@ -46,7 +45,8 @@ module "windows_function_app" {
 
 That single entry gets a dedicated Y1 consumption plan, a keyless storage account (shared keys
 disabled, TLS 1.2 floor, infrastructure encryption), a user-assigned identity granted the
-documented role set BEFORE the app exists, identity-based host storage
+documented role set BEFORE the app exists (the app also gets a system-assigned identity, and the
+storage account one of its own), identity-based host storage
 (`storage_uses_managed_identity` plus the `AzureWebJobsStorage__credential` and
 `AzureWebJobsStorage__clientId` settings), and secure defaults the provider does not give you:
 `https_only`, FTP and WebDeploy basic auth OFF, and the legacy builtin logging off. Every default
@@ -69,23 +69,27 @@ has an explicit override.
   that shape (`WEBSITE_RUN_FROM_PACKAGE` set to a blob URL the app's identity can read), and
   scale-out can be more limited. `content_share_force_disabled` only changes anything for
   keys-on apps. Dedicated plans have no content share.
-- **Identity in every shape.** The default attaches both kinds with a module-created UAI
-  (system-assigned plus deploy-during-create is a bootstrap deadlock); bring your own of any
-  type; or none at all (keys-on apps).
-- **A deploy story that works on every Windows plan.** Unlike Linux Consumption (which has no
-  Kudu/SCM site, and where config-zip needs a key-based `AzureWebJobsStorage` connection string),
-  Windows apps on ALL plans, Consumption included, have a Kudu/SCM site, so
-  `az functionapp deployment source config-zip` and the Terraform-native `zip_deploy_file` both
-  reach them. The honest default is the Entra ID push after apply (config-zip), which this
-  repo's staged CI proves end to end on the complete
-  example's B1 PowerShell app: apply, push the package with a fresh login, curl the endpoint as
-  the real gate, destroy. `zip_deploy_file` also works (verified on the linux sibling; the same
-  Kudu path), but it relies on the basic-auth publishing profile this module disables by default,
-  so opting in also requires `webdeploy_publish_basic_authentication_enabled = true` plus
-  `WEBSITE_RUN_FROM_PACKAGE` or `SCM_DO_BUILD_DURING_DEPLOYMENT` (a validation enforces the
-  pairing). The minimal (Y1) example is left as apply-and-destroy in CI for parity with the
-  linux repo. It is keyless, so it runs without the content share (see above), and Microsoft
-  documents an external package URL deploy for that shape rather than config-zip.
+- **Identity.** `identity` is the app's own identity: unset means SystemAssigned,
+  `{ type = "None" }` means none, and `UserAssigned` or `"SystemAssigned, UserAssigned"` take
+  `identity_ids`. The module also creates a user-assigned identity per app
+  (`create_user_assigned_identity`, default `true`), adds it to the app's identities, grants it
+  the storage role set before the app exists and points the host storage settings at it (a
+  system-assigned identity cannot hold a role before the app exists). With
+  `create_user_assigned_identity = false` the owner of the app's identity grants the roles and
+  sets the host storage settings, and a check says so. An app with no identity at all (keys-on
+  storage or the Key Vault shape) sets `identity = { type = "None" }` and
+  `create_user_assigned_identity = false`. The created storage account has a system-assigned
+  identity of its own unless `storage_account_identity` says otherwise.
+- **Deployment on every Windows plan.** Windows apps on all plans, Consumption included, have a
+  Kudu (SCM) site, so `az functionapp deployment source config-zip` and `zip_deploy_file` both
+  deploy a zipped app. The default is the Entra ID push after apply (config-zip), which the
+  repo's CI runs on the complete example's B1 PowerShell app: apply, push the package, check the
+  endpoint, destroy. `zip_deploy_file` uses the basic-auth publishing profile this module
+  disables by default, so it also needs `webdeploy_publish_basic_authentication_enabled = true`
+  plus `WEBSITE_RUN_FROM_PACKAGE` or `SCM_DO_BUILD_DURING_DEPLOYMENT` (a validation enforces the
+  pairing). The minimal (Y1) example is applied and destroyed in CI. It is keyless, so it runs
+  without the content share (see above), and Microsoft documents an external package URL deploy
+  for that shape rather than config-zip.
 - **Application Insights, Entra ID ingestion ready.** Pass the connection string and the module
   puts it in `site_config` (as an app setting the provider read it back into `site_config` and
   it differed on every plan). Add `app_insights_id` and `grant_app_insights_metrics_publisher`
@@ -98,6 +102,42 @@ has an explicit override.
   runtime), auth_settings and auth_settings_v2 in full, backup, connection strings, sticky
   settings, storage mounts, IP restrictions with headers, and VNet integration
   (`virtual_network_subnet_id`, `vnet_route_all_enabled`, storage network rules).
+
+## Upgrading from 5.1.x to 5.2.0
+
+**System-assigned identities by default.** `identity` now follows the libre-devops standard: unset
+means SystemAssigned. Two resources gain a system-assigned identity in place on the next apply:
+
+- An app with `create_user_assigned_identity = false` and no `identity` had no identity. To keep it
+  without one, add this line to the app:
+
+  ```hcl
+  identity = { type = "None" }
+  ```
+
+- The storage account the module creates (`create_storage_account`, the default) had no identity.
+  To keep it without one, add this line to the app:
+
+  ```hcl
+  storage_account_identity = { type = "None" }
+  ```
+
+An app on the defaults (the module-created user-assigned identity, attached as
+`"SystemAssigned, UserAssigned"`) plans as it did on 5.1.x, apart from its storage account's new
+identity, and so does an app that sets `identity` with `create_user_assigned_identity = false`.
+
+`identity` no longer needs `create_user_assigned_identity = false`: the module-created identity is
+added to what `identity` gives, and still holds the storage roles and the host storage settings.
+`identity = { type = "None" }` with the default `create_user_assigned_identity = true` leaves the
+app with the module-created identity only. Keyless storage with
+`create_user_assigned_identity = false` now passes the plan when `identity` is unset (the app
+authenticates with its system-assigned identity, whose roles you grant); a check warns about it as
+it does for any identity the module grants nothing to. The plan also checks `identity` and
+`storage_account_identity`: `type` must be `None`, `SystemAssigned`, `UserAssigned` or
+`"SystemAssigned, UserAssigned"`, `identity_ids` is required for a `UserAssigned` type and not
+allowed for the others, and `storage_account_identity` needs `create_storage_account = true`.
+
+The new `storage_account_identity_principal_ids` output gives the created accounts' principal ids.
 
 ## Upgrading from 5.0.0 to 5.1.0
 
